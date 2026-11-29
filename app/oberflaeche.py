@@ -344,6 +344,12 @@ def main():
           "oder dieses Fenster schließen.")
     if not os.environ.get("PSEUDO_KEIN_BROWSER"):
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    if os.environ.get("PSEUDO_APP"):
+        # Die Mac-App hält die Eingabe offen. Endet die App (auch durch einen Absturz), endet der Server.
+        def warte_auf_app():
+            sys.stdin.buffer.read()
+            srv.shutdown()
+        threading.Thread(target=warte_auf_app, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

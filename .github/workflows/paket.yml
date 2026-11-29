@@ -4,6 +4,7 @@ permissions:
 on:
   workflow_dispatch: {}
   push:
+    branches: ["mac-app"]
     tags: ["v*"]
 jobs:
   bauen:
@@ -28,7 +29,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Pseudonymisierer-${{ matrix.name }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.dmg
+            dist/*.png
+          if-no-files-found: error
           retention-days: 30
   veroeffentlichen:
     needs: bauen
@@ -41,4 +46,6 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: pakete/*.zip
+          files: |
+            pakete/*.zip
+            pakete/*.dmg

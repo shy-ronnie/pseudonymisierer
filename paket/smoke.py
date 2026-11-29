@@ -77,5 +77,22 @@ with tempfile.TemporaryDirectory() as t:
     except Exception:
         srv.kill()
 
+# 4) Betrieb in der Mac-App: Der Server endet, sobald die App ihre Eingabe schließt
+with tempfile.TemporaryDirectory() as t:
+    env = dict(os.environ, PSEUDO_APP="1", PSEUDO_KEIN_BROWSER="1", PSEUDO_ERGEBNISSE=t, PYTHONUNBUFFERED="1")
+    srv = subprocess.Popen([py, str(app / "oberflaeche.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           text=True, encoding="utf-8", errors="replace", env=env)
+    waechter = threading.Timer(90, srv.kill)
+    waechter.start()
+    gestartet = any(re.search(r"http://127\.0\.0\.1:\d+/\?t=\S+", srv.stdout.readline()) for _ in range(4))
+    srv.stdin.close()
+    try:
+        code = srv.wait(timeout=10)
+    except Exception:
+        srv.kill()
+        code = None
+    waechter.cancel()
+    pruefe("Server endet mit der App", gestartet and code == 0, f"Rückgabe {code}")
+
 print("\nERGEBNIS:", "alles in Ordnung" if not fehler else "Fehler bei: " + ", ".join(fehler))
 sys.exit(1 if fehler else 0)

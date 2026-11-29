@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Baut ein portables Paket (eingebaute Python-Laufzeit + Bausteine + Programm) als ZIP.
+"""Baut das Paket (eingebaute Python-Laufzeit + Bausteine + Programm): Windows als ZIP, Mac als App im DMG.
 
 Aufruf:  python paket/bauen.py --triple <Zielplattform> --name <Paketname> [--cross] [--runtime DIR]
   --triple   x86_64-pc-windows-msvc | aarch64-apple-darwin | x86_64-apple-darwin
@@ -18,6 +18,8 @@ import urllib.request
 import zipfile
 from datetime import date
 from pathlib import Path
+
+import mac_app
 
 WURZEL = Path(__file__).resolve().parent.parent
 PYVER = os.environ.get("PSEUDO_PYVER", "3.12")
@@ -102,10 +104,17 @@ def aufraeumen(py_dir):
         shutil.rmtree(py_dir.joinpath(*rel), ignore_errors=True)
 
 
+def uebersetze(py_dir, fremd, app_dir):
+    """Python-Dateien vorab übersetzen: Die fertige Mac-App darf nicht in sich selbst schreiben."""
+    for p in list(py_dir.rglob("__pycache__")) + list(app_dir.rglob("__pycache__")):
+        shutil.rmtree(p, ignore_errors=True)
+    exe = sys.executable if fremd else str(python_exe(py_dir))
+    # Einzelne Beispieldateien in Bausteinen lassen sich nicht übersetzen; das ist ohne Folgen.
+    subprocess.run([exe, "-m", "compileall", "-q", "-q", "-j", "0", "--invalidation-mode", "unchecked-hash",
+                    str(py_dir / "lib"), str(app_dir)], check=False)
+
+
 def packe(ordner, ziel_zip):
-    if shutil.which("ditto"):  # macOS: erhält Rechte und Verknüpfungen
-        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(ordner), str(ziel_zip)], check=True)
-        return
     with zipfile.ZipFile(ziel_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for p in sorted(ordner.rglob("*")):
             if p.is_file():
@@ -136,10 +145,6 @@ def main():
     shutil.copytree(WURZEL / "app", bau / "app")
     if windows:
         shutil.copy2(WURZEL / "paket" / "start-windows.bat", bau / "Pseudonymisierer-Start.bat")
-    else:
-        ziel = bau / "Pseudonymisierer-Start.command"
-        shutil.copy2(WURZEL / "paket" / "start-mac.command", ziel)
-        ziel.chmod(0o755)
     stand = date.today().isoformat()
     sha = os.environ.get("GITHUB_SHA", "lokal")[:7]
     (bau / "VERSION.txt").write_text(f"Pseudonymisierer, Stand {stand}, Build {sha}\nLaufzeit: {name}\n"
@@ -151,10 +156,19 @@ def main():
 
     dist = WURZEL / "dist"
     dist.mkdir(exist_ok=True)
-    zip_pfad = dist / f"{a.name}.zip"
-    zip_pfad.unlink(missing_ok=True)
-    packe(bau, zip_pfad)
-    print("Fertig:", zip_pfad, round(zip_pfad.stat().st_size / 1e6), "MB")
+    if windows:
+        ziel = dist / f"{a.name}.zip"
+        ziel.unlink(missing_ok=True)
+        packe(bau, ziel)
+    else:
+        uebersetze(py_dir, a.cross or bool(a.runtime), bau / "app")
+        app = mac_app.baue_app(bau, WURZEL / "paket", WURZEL / "build", a.triple)
+        if not a.cross and not a.runtime:
+            print("Selbsttest der App …")
+            mac_app.selbsttest(app, dist / f"{a.name}-Vorschau.png")
+        ziel = dist / f"{a.name}.dmg"
+        mac_app.baue_dmg(app, ziel)
+    print("Fertig:", ziel, round(ziel.stat().st_size / 1e6), "MB")
 
 
 if __name__ == "__main__":
