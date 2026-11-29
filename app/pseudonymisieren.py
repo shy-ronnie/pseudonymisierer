@@ -49,11 +49,24 @@ ANREDE = re.compile(
     rf"\b(?:(?:Herr|Herrn|Frau)[ \t]+(?:(?:Prof|Dr)\.[ \t]*)*|(?:Prof|Dr)\.[ \t]*(?:(?:Prof|Dr)\.[ \t]*)*)({CAP}(?:[ \t]+{CAP})?)")
 
 # Wörter, die vom Sprachmodell gern fälschlich als Namen erkannt werden
+_INST = (r"(?:Kita|Kindergarten|Kindertagesstätte|Grundschule|Realschule|Gymnasium|Schule|Hochschule|Volkshochschule|"
+         r"[A-ZÄÖÜ]?[\wäöüß]*[Vv]erein|Praxis|Klinik|Krankenhaus|Kanzlei|Firma|Stiftung|Kirchengemeinde|Gemeinde|Pfarrei|"
+         r"Jugendamt|Landratsamt|Amtsgericht|Autohaus|Bäckerei|Café|Restaurant|Gasthaus|Hotel|Pflegedienst|Altenheim|Seniorenheim|Wohnheim)")
+_NAMENSTEIL = r"(?!(?:Die|Der|Das|Und|Im|In|Am|An|Auf|Für|Mit|Von|Zum|Zur|Hat|Ist|Wurde|Wird|Frau|Herr|Herrn|Dr|Prof|Dipl|med)\b)" + CAP
+INSTITUTION = re.compile(rf"(?<!{W})(?:{_INST})[ \t]+{_NAMENSTEIL}(?:[ \t]+(?:{_NAMENSTEIL}|GmbH|AG|e\.V\.))?(?!{W})")
 STOPP = {"Sohn", "Tochter", "Mann", "Frau", "Herr", "Herrn", "Kind", "Kinder", "Mutter", "Vater", "Eltern",
          "Kita", "Schule", "Verein", "Stiftung", "Team", "Chef", "Chefin", "Kollege", "Kollegin", "Dr", "Prof",
          "Geschäftsführer", "Geschäftsführerin", "Erzieherin", "Erzieher", "Lehrer", "Lehrerin", "Kunde",
          "Kundin", "Patient", "Patientin", "Klient", "Klientin", "Bewerber", "Bewerberin", "Mitarbeiter",
          "Mitarbeiterin", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"}
+
+# Hinweis auf sensible Inhalte (Gesundheit, Familie, Finanzen, Recht). Wird nur gemeldet, nie ersetzt.
+SENSIBEL = re.compile(
+    r"(?<![\wäöüÄÖÜß])(?:operation\w*|diagnos\w*|krebs\w*|chemotherap\w*|depress\w*|therapie\w*|therapeut\w*"
+    r"|krankheit\w*|erkrank\w*|krankenhaus\w*|klinik\w*|medikament\w*|schwanger\w*|behinderung\w*"
+    r"|pflegegrad\w*|reha\w*|psychisch\w*|burnout|abhängigkeit\w*|alleinerziehend\w*|schulden\w*|insolvenz\w*"
+    r"|kündigung\w*|scheidung\w*|sorgerecht\w*|jugendamt\w*|strafverfahren\w*|asyl\w*|aufenthaltstitel\w*"
+    r"|abmahnung\w*)", re.IGNORECASE)
 
 KATEGORIEN_PLATZHALTER = {
     "PERSON": "PERSON", "EMAIL": "EMAIL", "IBAN": "IBAN", "TELEFON": "TELEFON",
@@ -95,8 +108,8 @@ def lese_einheiten(pfad: Path):
         r = PdfReader(str(pfad))
         text = "\n\n".join((s.extract_text() or "") for s in r.pages)
         if len(text.strip()) < 20:
-            sys.exit("Diese PDF hat keine Textebene (vermutlich ein Scan). "
-                     "Bitte zuerst lokal mit Texterkennung (OCR) bearbeiten.")
+            sys.exit("Diese PDF-Datei besteht nur aus Bildern (vermutlich ein Scan) und enthält keinen Text. "
+                     "Sie lässt sich so nicht bereinigen. Möglich: zuerst mit Texterkennung (OCR) in Text umwandeln.")
         return text.split("\n")
     sys.exit(f"Format {ext} wird nicht unterstützt. Möglich: .docx .xlsx .txt .md .csv .rtf .pdf")
 
@@ -225,7 +238,7 @@ def lade_spacy():
     return _nlp
 
 
-def namen_aus_text(text, nlp, mit_orten, mit_orgs):
+def namen_aus_text(text, nlp):
     """Findet Namen mit dem lokalen Sprachmodell (spaCy). Gibt Listen je Kategorie zurück."""
     gefunden = {"PERSON": [], "ORT": [], "ORGANISATION": []}  # Listen mit Wiederholungen
     if not nlp:
@@ -239,9 +252,9 @@ def namen_aus_text(text, nlp, mit_orten, mit_orgs):
             continue
         if ent.label_ == "PER":
             gefunden["PERSON"].append(s)
-        elif ent.label_ == "LOC" and mit_orten:
+        elif ent.label_ == "LOC":
             gefunden["ORT"].append(s)
-        elif ent.label_ == "ORG" and mit_orgs:
+        elif ent.label_ == "ORG":
             gefunden["ORGANISATION"].append(s)
     return gefunden
 
@@ -255,6 +268,26 @@ class Zuordnung:
         self.zaehler = {}              # Kategorie -> Anzahl
         self.person_teile = {}         # Teilstring -> Personennummer
         self.unsicher = []
+        self.kanon = {}                # Platzhalter -> Schreibweise, die beim Zurücksetzen eingesetzt wird
+        self.klartext = []             # Kandidaten, die NICHT ersetzt wurden: {"text", "art"}
+        self.sensibel = []             # gefundene sensible Wörter
+
+    def hinzu_varianten(self, eintrag, kat):
+        """Ein Eintrag wie „Anna Müller = Anni = Müller“: mehrere Schreibweisen, eine Person."""
+        teile = [t.strip() for t in eintrag.split("=") if t.strip()]
+        if not teile:
+            return
+        self.hinzu(teile[0], kat)
+        ph = self.karte.get(teile[0])
+        if ph is None:
+            return
+        self.kanon.setdefault(ph, teile[0])
+        for v in teile[1:]:
+            if v in self.ignorieren:
+                continue
+            self.karte.setdefault(v, ph)
+            if kat == "PERSON" and " " not in v:
+                self.person_teile.setdefault(v, int(re.search(r"(\d+)", ph).group(1)))
 
     def _neu(self, kat):
         pre = KATEGORIEN_PLATZHALTER[kat]
@@ -332,11 +365,11 @@ def erkenne(einheiten, bekannte_namen, mit_orten, mit_orgs, ignorieren=(), begri
 
     # 1) bekannte Namen des Falls (Wortliste) – verlässlichste Quelle
     for n in bekannte_namen:
-        z.hinzu(n, "PERSON")
+        z.hinzu_varianten(n, "PERSON")
 
     # 1b) feste Begriffe (Organisationen, Projekt- oder Ortsnamen, die immer ersetzt werden sollen)
     for b in begriffe:
-        z.hinzu(b, "ORGANISATION")
+        z.hinzu_varianten(b, "ORGANISATION")
 
     # 2) feste Formen
     for kat, rx, gruppe in PATTERNS:
@@ -357,7 +390,7 @@ def erkenne(einheiten, bekannte_namen, mit_orten, mit_orgs, ignorieren=(), begri
 
     # 3) Sprachmodell: Mehrwort-Namen sofort; einzelne Wörter nur mit Beleg
     nlp = lade_spacy()
-    gef = namen_aus_text(einheiten, nlp, mit_orten, mit_orgs)
+    gef = namen_aus_text(einheiten, nlp)
     nach_anrede = {m.group(1).split()[0] for m in ANREDE.finditer(text)}
     z.unsicher = []
     pers = gef["PERSON"]
@@ -377,7 +410,8 @@ def erkenne(einheiten, bekannte_namen, mit_orten, mit_orgs, ignorieren=(), begri
             z.unsicher.append(s_)
     for kat in ("ORT", "ORGANISATION"):
         for s_ in OrderedDict.fromkeys(gef[kat]):
-            z.hinzu(s_, kat)
+            if (kat == "ORT" and mit_orten) or (kat == "ORGANISATION" and mit_orgs):
+                z.hinzu(s_, kat)
 
     # 3b) Wort mit Großbuchstaben direkt vor einem bekannten Nachnamen = Vorname (Anna-Lena Müller-Lindqvist)
     nachnamen = [k for k, v in z.karte.items()
@@ -401,6 +435,37 @@ def erkenne(einheiten, bekannte_namen, mit_orten, mit_orgs, ignorieren=(), begri
             continue
         z.hinzu(woerter[0] if nlp else " ".join(woerter), "PERSON")
     z.unsicher = [u for u in z.unsicher if u not in z.karte]
+
+    # 5) Kandidaten, die im Klartext bleiben: einzelne Namen (unsicher) sowie Orte und Organisationen
+    def schon_erfasst(t):
+        return t in z.karte or any(t in k or k in t for k in z.karte if len(k) >= 4)
+    gesehen = set()
+    for u in z.unsicher:
+        if u not in z.ignorieren and not schon_erfasst(u) and u not in gesehen:
+            gesehen.add(u)
+            z.klartext.append({"text": u, "art": "person"})
+    for kat in ("ORT", "ORGANISATION"):
+        for s_ in OrderedDict.fromkeys(gef[kat]):
+            if (s_ in z.ignorieren or s_ in gesehen or schon_erfasst(s_) or len(s_.split()) > 4
+                    or not re.search(rf"(?<!{W}){re.escape(s_)}(?!{W})", text)):
+                continue
+            gesehen.add(s_)
+            z.klartext.append({"text": s_, "art": "begriff"})
+    # 5b) Einrichtungen am Wortmuster erkennen (Kita Sonnenhof, Förderverein Endersbach), falls das Sprachmodell sie übersieht
+    for m in INSTITUTION.finditer(text):
+        phrase = m.group(0).strip()
+        if phrase in z.ignorieren or phrase in gesehen or phrase in z.karte:
+            continue
+        enthalten = [k for k in z.klartext if k["art"] == "begriff" and k["text"] in phrase]
+        if not enthalten and schon_erfasst(phrase):
+            continue
+        for k in enthalten:
+            z.klartext.remove(k)
+        gesehen.add(phrase)
+        z.klartext.append({"text": phrase, "art": "begriff"})
+    z.klartext = z.klartext[:12]
+    # 6) sensible Wörter (nur Hinweis)
+    z.sensibel = list(OrderedDict.fromkeys(m.group(0) for m in SENSIBEL.finditer(text)))[:8]
     return z, bool(nlp)
 
 
@@ -415,6 +480,17 @@ def lies_namen(arg_namen, namen_datei):
         namen += [z.strip() for z in Path(namen_datei).read_text(encoding="utf-8").splitlines()
                   if z.strip() and not z.startswith("#")]
     return namen
+
+
+def hinweise_ausgeben(a, z, f, einheiten, hat_nlp, lecks=()):
+    """Maschinenlesbare Zusammenfassung für die Oberfläche (nur mit --hinweise-json)."""
+    if not getattr(a, "hinweise_json", False):
+        return
+    vor = "\n".join(f(u) for u in einheiten)
+    gekuerzt = len(vor) > 8000
+    daten = {"vorschau": vor[:8000], "gekuerzt": gekuerzt, "klartext": z.klartext,
+             "sensibel": z.sensibel, "nlp": hat_nlp, "lecks": list(lecks)}
+    print("@@HINWEISE@@" + json.dumps(daten, ensure_ascii=False))
 
 
 def cmd_hin(a, nur_pruefen=False):
@@ -450,6 +526,7 @@ def cmd_hin(a, nur_pruefen=False):
             zeilen.append("\n## Unsichere Kandidaten – NICHT ersetzt, bitte prüfen\n")
             zeilen += [f"- {u}" for u in z.unsicher]
         print("\n".join(zeilen))
+        hinweise_ausgeben(a, z, f, einheiten, hat_nlp)
         return
 
     ordner = Path(a.ausgabe).resolve() if a.ausgabe else quelle.parent / "pseudonymisiert"
@@ -460,7 +537,7 @@ def cmd_hin(a, nur_pruefen=False):
 
     # Zuordnung: bleibt lokal, NIE hochladen
     zu = ordner / f"{quelle.stem}.zuordnung.json"
-    zu.write_text(json.dumps({"quelle": quelle.name, "karte": z.karte}, ensure_ascii=False, indent=1),
+    zu.write_text(json.dumps({"quelle": quelle.name, "karte": z.karte, "kanon": z.kanon}, ensure_ascii=False, indent=1),
                   encoding="utf-8")
 
     # Schlusskontrolle: steht noch ein Original im Ergebnis?
@@ -489,6 +566,15 @@ def cmd_hin(a, nur_pruefen=False):
         for u in z.unsicher:
             zeilen.append(f"- {u}")
         zeilen.append("")
+    if z.klartext:
+        zeilen.append("## Noch im Klartext\n")
+        zeilen.append("Diese Wörter könnten auf Personen oder Orte hinweisen und sind nicht ersetzt:\n")
+        zeilen += [f"- {k['text']}" for k in z.klartext]
+        zeilen.append("")
+    if z.sensibel:
+        zeilen.append("## Sensible Angaben im Text\n")
+        zeilen.append("Diese Wörter deuten auf Gesundheits-, Familien- oder Rechtsangaben hin. "
+                      "Sie werden nicht ersetzt: " + ", ".join(f"„{w}“" for w in z.sensibel) + "\n")
     zeilen.append("## Das Werkzeug kann nicht sehen\n")
     zeilen.append("- Namen, die weder in der Namensliste stehen noch vom Sprachmodell erkannt wurden "
                   "(seltene oder fremdsprachige Namen, Tippfehler, Spitznamen)")
@@ -508,6 +594,7 @@ def cmd_hin(a, nur_pruefen=False):
         print("\n  WARNUNG: Es stehen noch Angaben im Ergebnis. Siehe Prüfbericht.")
     if not hat_nlp:
         print("\n  HINWEIS: Sprachmodell fehlt, Namen nur über Anrede und Namensliste erkannt.")
+    hinweise_ausgeben(a, z, f, einheiten, hat_nlp, lecks)
 
 
 def cmd_zurueck(a):
@@ -519,6 +606,7 @@ def cmd_zurueck(a):
     for orig, ph in karte.items():
         if ph not in rueck or len(orig) > len(rueck[ph]):
             rueck[ph] = orig
+    rueck.update({ph: o for ph, o in (daten.get("kanon") or {}).items() if ph in rueck})
     unbekannt = set()
 
     def f(text):
@@ -551,13 +639,14 @@ def main():
     for name in ("hin", "pruefen"):
         s = sp.add_parser(name)
         s.add_argument("datei")
-        s.add_argument("--namen", help='Bekannte Namen, durch Komma getrennt: "Anna Muster, Max Test"')
+        s.add_argument("--namen", help='Bekannte Namen, durch Komma getrennt: "Anna Muster, Max Test". Schreibweisen einer Person mit = verbinden: "Anna Muster = Anni = Muster"')
         s.add_argument("--namen-datei", help="Textdatei mit einem Namen pro Zeile")
         s.add_argument("--ignorieren", help='Wörter, die NICHT ersetzt werden sollen: "Sonnenhof, Kita"')
         s.add_argument("--begriffe", help='Immer ersetzen, z. B. Organisationen: "Kita Sonnenhof, Projekt Falke"')
         s.add_argument("--orte", action="store_true", help="Orte ebenfalls ersetzen")
         s.add_argument("--orgs", action="store_true", help="Organisationen ebenfalls ersetzen")
         s.add_argument("--ausgabe", help="Ausgabeordner (Standard: Unterordner 'pseudonymisiert')")
+        s.add_argument("--hinweise-json", action="store_true", help="Zusatzzeile mit Vorschau und Hinweisen für die Oberfläche")
     s = sp.add_parser("zurueck")
     s.add_argument("datei")
     s.add_argument("--zuordnung", required=True)
