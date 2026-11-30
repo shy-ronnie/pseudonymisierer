@@ -34,12 +34,12 @@ jobs:
             dist/*.dmg
             dist/*.png
           if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS' && matrix.cross == ''
         with:
           name: Vorschau-${{ matrix.name }}
           path: dist/*.png
-          retention-days: 30
           retention-days: 30
   veroeffentlichen:
     needs: bauen
