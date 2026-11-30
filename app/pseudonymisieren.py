@@ -34,7 +34,7 @@ PATTERNS = [
     # (Kategorie, Regex, Gruppe)  -> Gruppe 0 = ganzer Treffer
     ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), 0),
     ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b"), 0),
-    ("TELEFON", re.compile(r"(?<![\w/.])\(?(?:\+49|0049|0)(?:[ \t()/.-]*\d){7,}"), 0),
+    ("TELEFON", re.compile(r"(?<![\w/.])\(?(?:\+\d{1,3}|00\d{1,3}|0)(?:[ \t()/.-]*\d){7,}"), 0),
     ("GEBURTSDATUM", re.compile(
         r"(?:geb\.?|geboren(?:\s+am)?|Geburtsdatum:?|Geb\.-Datum:?)\s*(\d{1,2}\.\d{1,2}\.\d{2,4})"), 1),
     ("ADRESSE", re.compile(
@@ -54,6 +54,27 @@ _INST = (r"(?:Kita|Kindergarten|Kindertagesstätte|Grundschule|Realschule|Gymnas
          r"Jugendamt|Landratsamt|Amtsgericht|Autohaus|Bäckerei|Café|Restaurant|Gasthaus|Hotel|Pflegedienst|Altenheim|Seniorenheim|Wohnheim)")
 _NAMENSTEIL = r"(?!(?:Die|Der|Das|Und|Im|In|Am|An|Auf|Für|Mit|Von|Zum|Zur|Hat|Ist|Wurde|Wird|Frau|Herr|Herrn|Dr|Prof|Dipl|med)\b)" + CAP
 INSTITUTION = re.compile(rf"(?<!{W})(?:{_INST})[ \t]+{_NAMENSTEIL}(?:[ \t]+(?:{_NAMENSTEIL}|GmbH|AG|e\.V\.))?(?!{W})")
+_EN_ENDUNG = r"(?:Hospital|University|Institute|Clinic|College|Foundation|Association|Ltd|Inc|LLC|Limited|Corp|Group|Partners|Consulting|Council)"
+_EN_NAME = r"(?!(?:The|Our|Your|This|That|Please|Dear|Hi|Best|Kind|Thanks|And|For|With|From|Die|Der|Das|Und|Mit|Von)\b)" + CAP
+INSTITUTION_EN = re.compile(rf"(?<!{W}){_EN_NAME}(?:[ \t]+{_EN_NAME})?[ \t]+{_EN_ENDUNG}\b(?!{W})")
+# Gruß- und Schlussformeln, die das Sprachmodell gern als Namen erkennt
+GRUSS_START = {"Hi", "Hello", "Hey", "Dear", "Hallo", "Liebe", "Lieber", "Guten", "Moin"}
+GRUSS_FORMEL = {"Best", "Kind", "Warm", "Many", "Thanks", "Thank", "Regards", "Sincerely", "Cheers", "Beste",
+                "Viele", "Freundliche", "Herzliche", "Mit", "Liebe", "Lieber", "Sehr", "Vielen", "Danke",
+                "Dank", "Gruß", "Grüße", "Grüßen", "You"}
+# Nach einer Anrede steht ein Nachname, auch wenn er wie eine Grußformel aussieht (Frau Best)
+ANREDE_DAVOR = re.compile(r"\b(?:Herrn?|Frau|Dr\.|Prof\.|Mr\.?|Mrs\.?|Ms\.?)\s*$")
+
+
+def ohne_gruss(s, davor):
+    """Schneidet Grußwörter vorn und kleingeschriebene Wörter hinten ab. Übrig bleibt der Name oder nichts."""
+    w = list(re.finditer(r"\S+", s))
+    if not ANREDE_DAVOR.search(davor):
+        while w and (w[0].group() in GRUSS_START | GRUSS_FORMEL or w[0].group()[:1].islower()):
+            w.pop(0)
+    while w and w[-1].group()[:1].islower():
+        w.pop()
+    return s[w[0].start():w[-1].end()] if w else ""
 STOPP = {"Sohn", "Tochter", "Mann", "Frau", "Herr", "Herrn", "Kind", "Kinder", "Mutter", "Vater", "Eltern",
          "Kita", "Schule", "Verein", "Stiftung", "Team", "Chef", "Chefin", "Kollege", "Kollegin", "Dr", "Prof",
          "Geschäftsführer", "Geschäftsführerin", "Erzieherin", "Erzieher", "Lehrer", "Lehrerin", "Kunde",
@@ -251,6 +272,9 @@ def namen_aus_text(text, nlp):
         if len(s) < 3 or not s[0].isupper() or any(c.isdigit() for c in s) or "\n" in s:
             continue
         if ent.label_ == "PER":
+            s = ohne_gruss(s, ent.doc.text[max(0, ent.start_char - 12):ent.start_char])
+            if len(s) < 3:
+                continue
             gefunden["PERSON"].append(s)
         elif ent.label_ == "LOC":
             gefunden["ORT"].append(s)
@@ -452,7 +476,7 @@ def erkenne(einheiten, bekannte_namen, mit_orten, mit_orgs, ignorieren=(), begri
             gesehen.add(s_)
             z.klartext.append({"text": s_, "art": "begriff"})
     # 5b) Einrichtungen am Wortmuster erkennen (Kita Sonnenhof, Förderverein Endersbach), falls das Sprachmodell sie übersieht
-    for m in INSTITUTION.finditer(text):
+    for m in [*INSTITUTION.finditer(text), *INSTITUTION_EN.finditer(text)]:
         phrase = m.group(0).strip()
         if phrase in z.ignorieren or phrase in gesehen or phrase in z.karte:
             continue

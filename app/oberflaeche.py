@@ -607,7 +607,7 @@ function zeigeErgebnis(r){
     h2+="</div>";
   }
   if((h.sensibel||[]).length){
-    h2+='<div class="box gr"><b>Sensible Angaben im Text</b>'+h.sensibel.map(w=>"„"+esc(w)+"“").join(", ")+' wird nicht ersetzt. Prüfe, ob die KI das braucht. Sonst streiche es im Dokument.</div>';
+    h2+='<div class="box gr"><b>Sensible Angaben im Text</b>'+h.sensibel.map(w=>"„"+esc(w)+"“").join(", ")+(h.sensibel.length>1?' werden':' wird')+' nicht ersetzt. Prüfe, ob die KI das braucht. Sonst streiche es im Dokument.</div>';
   }
   if(r.gespeichert){
     h2+='<div class="karte"><div class="zeile" style="margin-top:0"><a href="'+dl(r.lauf,r.hochladen)+'"><button class="b pri">Bereinigte Datei laden</button></a><button class="b sek" id="oeffne">Ordner zeigen</button></div><p class="hilfe" style="margin-top:10px">Die Zuordnung (Namen und Platzhalter) bleibt im Ordner und wird <span class="warn">nie hochgeladen</span>.</p></div>';
