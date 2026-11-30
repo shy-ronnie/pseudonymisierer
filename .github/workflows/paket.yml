@@ -4,7 +4,6 @@ permissions:
 on:
   workflow_dispatch: {}
   push:
-    branches: ["mac-app"]
     tags: ["v*"]
 jobs:
   bauen:
@@ -50,8 +49,12 @@ jobs:
         with:
           path: pakete
           merge-multiple: true
+      - name: Versionsnummer
+        id: version
+        run: echo "nr=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
         with:
+          name: Pseudonymisierer ${{ steps.version.outputs.nr }}
           files: |
             pakete/*.zip
             pakete/*.pkg

@@ -1,8 +1,6 @@
 # Pseudonymisierer – Bedienung ohne Terminal
 
-**Start:** Doppelklick auf `Pseudonymisierer-Start.command` (Mac) oder `Pseudonymisierer-Start.bat` (Windows). Beim allerersten Mal richtet sich das Programm selbst ein (einige Minuten, Internet nötig). Danach öffnet sich eine Seite im Browser. Sie läuft nur auf diesem Rechner. Das schwarze Fenster im Hintergrund offen lassen, solange Sie arbeiten.
-
-**Mac, erster Start:** Öffnet macOS die Datei nicht („nicht verifizierter Entwickler“), mit Rechtsklick auf die Datei, dann „Öffnen“ und noch einmal „Öffnen“ bestätigen. Falls die Datei nicht startet: einmal im Terminal `chmod +x Pseudonymisierer-Start.command` im Programmordner.
+**Start:** Auf dem Mac die App „Pseudonymisierer“ im Ordner „Programme“ öffnen. Unter Windows auf `Pseudonymisierer-Start.bat` doppelklicken; danach öffnet sich eine Seite im Browser, und das schwarze Fenster bleibt offen, solange Sie arbeiten. Die Installation beschreibt `Installationsanleitung.md`.
 
 **Ablauf in der Seite:**
 1. *Bereinigen:* Dokument hineinziehen, Namen eintragen (ein Name pro Zeile), „Erst prüfen“ für den Trockenlauf oder „Bereinigen“. Die bereinigte Datei laden.
