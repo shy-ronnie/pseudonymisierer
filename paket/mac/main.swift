@@ -344,8 +344,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func original() { web.pageZoom = 1.0 }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.run()
+// Der Programmstart läuft auf dem Haupt-Thread; das wird dem Übersetzer hier ausdrücklich gesagt.
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate                    // nur ein schwacher Verweis …
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { app.run() }   // … deshalb bis zum Ende festhalten
+}
