@@ -31,7 +31,7 @@ jobs:
           name: Pseudonymisierer-${{ matrix.name }}
           path: |
             dist/*.zip
-            dist/*.dmg
+            dist/*.pkg
             dist/*.png
           if-no-files-found: error
           retention-days: 30
@@ -54,4 +54,4 @@ jobs:
         with:
           files: |
             pakete/*.zip
-            pakete/*.dmg
+            pakete/*.pkg

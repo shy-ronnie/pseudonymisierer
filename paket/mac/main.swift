@@ -95,7 +95,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return
         }
         let python = basis.appendingPathComponent("python/bin/python3")
-        entferneSperrmarkierung(basis, pruefdatei: python)
 
         let p = Process()
         p.executableURL = python
@@ -134,20 +133,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         } catch {
             abbruch("Das Programm ließ sich nicht starten: \(error.localizedDescription)")
         }
-    }
-
-    /// Aus dem Netz geladene Dateien tragen eine Sperrmarkierung. Sie wird nach der Freigabe
-    /// durch den Nutzer von den mitgelieferten Bausteinen entfernt, damit diese laden.
-    private func entferneSperrmarkierung(_ ordner: URL, pruefdatei: URL) {
-        let markierung = "com.apple.quarantine"
-        let ziel = pruefdatei.resolvingSymlinksInPath().path
-        guard getxattr(ziel, markierung, nil, 0, 0, 0) >= 0 else { return }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-        p.arguments = ["-dr", markierung, ordner.path]
-        p.standardError = FileHandle.nullDevice
-        try? p.run()
-        p.waitUntilExit()
     }
 
     private func lies(_ text: String) {

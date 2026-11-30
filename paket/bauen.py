@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Baut das Paket (eingebaute Python-Laufzeit + Bausteine + Programm): Windows als ZIP, Mac als App im DMG.
+"""Baut das Paket (eingebaute Python-Laufzeit + Bausteine + Programm): Windows als ZIP, Mac als App im Installationspaket.
 
 Aufruf:  python paket/bauen.py --triple <Zielplattform> --name <Paketname> [--cross] [--runtime DIR]
   --triple   x86_64-pc-windows-msvc | aarch64-apple-darwin | x86_64-apple-darwin
@@ -163,11 +163,16 @@ def main():
     else:
         uebersetze(py_dir, a.cross or bool(a.runtime), bau / "app")
         app = mac_app.baue_app(bau, WURZEL / "paket", WURZEL / "build", a.triple)
+        ziel = dist / f"{a.name}.pkg"
+        mac_app.baue_pkg(app, ziel, a.triple)
         if not a.cross and not a.runtime:
-            print("Selbsttest der App …")
-            mac_app.selbsttest(app, dist / f"{a.name}-Vorschau.png")
-        ziel = dist / f"{a.name}.dmg"
-        mac_app.baue_dmg(app, ziel)
+            bild = dist / f"{a.name}-Vorschau.png"
+            if os.environ.get("CI"):       # installiert nach /Applications, deshalb nur auf dem Bau-Rechner
+                print("Installationstest …")
+                mac_app.installationstest(ziel, bild)
+            else:
+                print("Selbsttest der App …")
+                mac_app.selbsttest(app, bild)
     print("Fertig:", ziel, round(ziel.stat().st_size / 1e6), "MB")
 
 
