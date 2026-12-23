@@ -17,12 +17,14 @@ Aufruf:
 Formate: .txt .md .docx .xlsx .rtf .pdf (RTF und PDF: Ergebnis als .txt)
 """
 import argparse
+import html
 import json
 import re
 import sys
 import zipfile
 from collections import OrderedDict
 from pathlib import Path
+from urllib.parse import unquote
 
 # --------------------------------------------------------------------------
 # Muster für feste Datenformen
@@ -118,7 +120,7 @@ def lese_einheiten(pfad: Path):
     if ext == ".docx":
         import docx
         d = docx.Document(str(pfad))
-        return [p.text for p in alle_absaetze(d)]
+        return [absatz_text(p) for p in alle_absaetze(d)]
     if ext == ".xlsx":
         import openpyxl
         wb = openpyxl.load_workbook(str(pfad))
@@ -169,7 +171,105 @@ def _zellen_absaetze(cell):
                 yield from _zellen_absaetze(c)
 
 
-def schreibe_transformiert(quelle: Path, ziel: Path, f):
+# Ersatzziel für Links in der bereinigten Datei
+LINK_ENTFERNT = "about:blank"
+
+
+def _textstuecke(p):
+    """Alle Textelemente eines Absatzes in Lesereihenfolge, auch in Links und Feldern.
+    Gibt Paare (Element, Text) zurück. Textfelder (eigene Absätze) bleiben außen vor."""
+    from docx.oxml.ns import qn
+    fest = {qn("w:tab"): "\t", qn("w:br"): "\n", qn("w:cr"): "\n", qn("w:noBreakHyphen"): "-"}
+    aus = []
+    for r in p._p.iter(qn("w:r")):
+        if next(r.iterancestors(qn("w:p")), None) is not p._p:
+            continue
+        for k in r:
+            if k.tag == qn("w:t"):
+                aus.append((k, k.text or ""))
+            elif k.tag in fest:
+                aus.append((k, fest[k.tag]))
+    return aus
+
+
+def absatz_text(p):
+    return "".join(t for _, t in _textstuecke(p))
+
+
+def ersetze_im_absatz(p, f):
+    """Ersetzt jeden Treffer genau dort, wo er steht. Formatierung und Links bleiben erhalten.
+    Reicht ein Treffer über mehrere Stücke, kommt der Platzhalter in das erste."""
+    from docx.oxml.ns import qn
+    stuecke = _textstuecke(p)
+    gesamt = "".join(t for _, t in stuecke)
+    if f.muster is None:
+        return
+    treffer = [(m.start(), m.end(), f.ersatz(m)) for m in f.muster.finditer(gesamt)]
+    if not treffer:
+        return
+    grenzen, pos = [], 0
+    for el, t in stuecke:
+        grenzen.append((pos, pos + len(t), el, t))
+        pos += len(t)
+    for von, bis, neu_text in reversed(treffer):
+        for i, (a, e, el, t) in enumerate(grenzen):
+            if e <= von or a >= bis:
+                continue
+            links, rechts = max(von - a, 0), min(bis, e) - a
+            einsatz = neu_text if a <= von else ""
+            if el.tag == qn("w:t"):
+                aktuell = el.text or ""
+                el.text = aktuell[:links] + einsatz + aktuell[rechts:]
+                el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            else:  # Tabulator oder Umbruch innerhalb eines Treffers
+                if einsatz:
+                    neu = el.makeelement(qn("w:t"), {})
+                    neu.text = einsatz
+                    el.addprevious(neu)
+                el.getparent().remove(el)
+
+
+def entferne_linkziele_docx(d):
+    """Linkziele können Namen und Adressen enthalten, ohne dass sie im Text stehen.
+    In der bereinigten Datei werden deshalb alle externen Links, Feld-Links und Link-Hinweistexte geleert."""
+    from docx.oxml.ns import qn
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    for teil in list(d.part.package.iter_parts()):
+        for rel in teil.rels.values():
+            if rel.is_external and rel.reltype == RT.HYPERLINK:
+                rel._target = LINK_ENTFERNT
+        wurzel = getattr(teil, "_element", None)
+        if wurzel is None:
+            continue
+        neutral = f' HYPERLINK "{LINK_ENTFERNT}" '
+        for h in wurzel.iter(qn("w:hyperlink")):
+            h.attrib.pop(qn("w:tooltip"), None)
+        for feld in wurzel.iter(qn("w:fldSimple")):
+            if (feld.get(qn("w:instr")) or "").strip().upper().startswith("HYPERLINK"):
+                feld.set(qn("w:instr"), neutral)
+        # Zusammengesetzte Felder: die Anweisung kann auf mehrere Elemente verteilt sein
+        offen = []
+        for el in wurzel.iter(qn("w:fldChar"), qn("w:instrText")):
+            if el.tag == qn("w:instrText"):
+                if offen:
+                    offen[-1].append(el)
+                continue
+            art = el.get(qn("w:fldCharType"))
+            if art == "begin":
+                offen.append([])
+                continue
+            if offen:
+                teile = offen[-1]
+                if teile and "".join(t.text or "" for t in teile).strip().upper().startswith("HYPERLINK"):
+                    teile[0].text = neutral
+                    for t in teile[1:]:
+                        t.text = ""
+                teile.clear()
+                if art == "end":
+                    offen.pop()
+
+
+def schreibe_transformiert(quelle: Path, ziel: Path, f, links_entfernen=False):
     """Wendet f(text)->text auf alle Textstücke an und schreibt nach ziel."""
     ext = quelle.suffix.lower()
     if ext in (".txt", ".md", ".csv"):
@@ -183,21 +283,9 @@ def schreibe_transformiert(quelle: Path, ziel: Path, f):
             if p._p in gesehen:
                 continue
             gesehen.add(p._p)
-            alt = p.text
-            neu = f(alt)
-            if neu != alt:
-                runweise = [f(r.text) for r in p.runs]
-                if p.runs and "".join(runweise) == neu:
-                    # Treffer liegen je in einem Run: Formatierung (fett, kursiv ...) bleibt erhalten
-                    for r, t in zip(p.runs, runweise):
-                        if r.text != t:
-                            r.text = t
-                elif p.runs:
-                    p.runs[0].text = neu
-                    for r in p.runs[1:]:
-                        r.text = ""
-                else:
-                    p.add_run(neu)
+            ersetze_im_absatz(p, f)
+        if links_entfernen:
+            entferne_linkziele_docx(d)
         # Dokumenteigenschaften: Autor und Titel enthalten oft Namen
         cp = d.core_properties
         for feld in ("title", "subject", "comments", "keywords", "category"):
@@ -215,6 +303,8 @@ def schreibe_transformiert(quelle: Path, ziel: Path, f):
                 for c in row:
                     if isinstance(c.value, str):
                         c.value = f(c.value)
+                    if links_entfernen and c.hyperlink is not None:
+                        c.hyperlink = None
         wb.save(str(ziel))
     elif ext in (".pdf", ".rtf"):
         ziel.write_text("\n".join(f(z) for z in lese_einheiten(quelle)), encoding="utf-8")
@@ -231,7 +321,11 @@ def rohtext_fuer_leckpruefung(pfad: Path) -> str:
             for n in z.namelist():
                 if n.endswith(".xml") or n.endswith(".rels"):
                     teile.append(z.read(n).decode("utf-8", errors="ignore"))
-        return re.sub(r"<[^>]+>", " ", "\n".join(teile))
+        roh = "\n".join(teile)
+        # Angaben in Attributen gingen beim Entfernen der Tags verloren
+        attribute = [unquote(html.unescape(w)) for w in
+                     re.findall(r'(?:Target|w:instr|w:tooltip|tooltip|display)="([^"]*)"', roh)]
+        return "\n".join([re.sub(r"<[^>]+>", " ", roh)] + attribute + lese_einheiten(pfad))
     return pfad.read_text(encoding="utf-8", errors="ignore")
 
 
@@ -373,13 +467,20 @@ class Zuordnung:
 
     def ersetzer(self):
         if not self.karte:
-            return lambda t: t
+            def gleich(t):
+                return t
+            gleich.muster = None
+            return gleich
         schluessel = sorted(self.karte, key=len, reverse=True)
         alt = "|".join(re.escape(s) for s in schluessel)
         muster = re.compile(rf"(?<!{W})({alt})((?:e?s|ns)?)(?!{W})")
 
+        def ersatz(m):
+            return self.karte[m.group(1)] + m.group(2)
+
         def f(text):
-            return muster.sub(lambda m: self.karte[m.group(1)] + m.group(2), text)
+            return muster.sub(ersatz, text)
+        f.muster, f.ersatz = muster, ersatz
         return f
 
 
@@ -557,7 +658,7 @@ def cmd_hin(a, nur_pruefen=False):
     ordner.mkdir(parents=True, exist_ok=True)
     endung = ".txt" if quelle.suffix.lower() in (".pdf", ".rtf") else quelle.suffix
     ziel = ordner / f"{quelle.stem}_pseudonym{endung}"
-    schreibe_transformiert(quelle, ziel, f)
+    schreibe_transformiert(quelle, ziel, f, links_entfernen=True)
 
     # Zuordnung: bleibt lokal, NIE hochladen
     zu = ordner / f"{quelle.stem}.zuordnung.json"
@@ -573,6 +674,9 @@ def cmd_hin(a, nur_pruefen=False):
             for m in rx.finditer(ergebnis_text):
                 lecks.append(f"{kat}: {m.group(0)}")
 
+    if quelle.suffix.lower() in (".docx", ".xlsx"):
+        zeilen.append("## Links\n")
+        zeilen.append("Linkziele sind in der bereinigten Datei entfernt, der sichtbare Text bleibt.\n")
     zeilen.append("## Schlusskontrolle\n")
     if lecks:
         zeilen.append("**Es stehen noch Angaben im Ergebnis. Datei NICHT hochladen, bevor das geklärt ist:**\n")
@@ -633,17 +737,19 @@ def cmd_zurueck(a):
     rueck.update({ph: o for ph, o in (daten.get("kanon") or {}).items() if ph in rueck})
     unbekannt = set()
 
+    def r(m):
+        kat = m.group(1) or m.group(4)
+        nr = int(m.group(2) or m.group(5))
+        teil = m.group(3) or m.group(6)
+        key = f"[{kat}_{nr:02d}" + (f"_{teil}" if teil else "") + "]"
+        if key in rueck:
+            return rueck[key]
+        unbekannt.add(key)
+        return m.group(0)
+
     def f(text):
-        def r(m):
-            kat = m.group(1) or m.group(4)
-            nr = int(m.group(2) or m.group(5))
-            teil = m.group(3) or m.group(6)
-            key = f"[{kat}_{nr:02d}" + (f"_{teil}" if teil else "") + "]"
-            if key in rueck:
-                return rueck[key]
-            unbekannt.add(key)
-            return m.group(0)
         return PLATZHALTER_TOLERANT.sub(r, text)
+    f.muster, f.ersatz = PLATZHALTER_TOLERANT, r
 
     endung = ".txt" if quelle.suffix.lower() in (".pdf", ".rtf") else quelle.suffix
     ziel = quelle.with_name(f"{quelle.stem}_klartext{endung}")

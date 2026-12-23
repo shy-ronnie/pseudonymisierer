@@ -82,6 +82,8 @@ python3 pseudonymisieren.py pruefen Bericht.docx
 
 Word (`.docx`, mit Tabellen, Kopf- und Fußzeilen), Excel (`.xlsx`), Text (`.txt`, `.md`, `.csv`), RTF aus dem Mac-Texteditor und PDF mit Textebene. Aus RTF und PDF entsteht eine Textdatei. Gescannte PDFs brauchen vorher eine lokale Texterkennung.
 
+Links in Word und Excel: In der bereinigten Datei bleibt der sichtbare Text, das Linkziel wird entfernt.
+
 ## Was die Platzhalter bedeuten
 
 - `[PERSON_01]` ist Anna Muster. `[PERSON_01_VOR]` ist „Anna“ allein, `[PERSON_01_NACH]` ist „Muster“ allein. Das KI-Werkzeug erkennt so, dass dieselbe Person gemeint ist.

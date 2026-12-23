@@ -29,7 +29,7 @@ def version():
     ref = os.environ.get("GITHUB_REF", "")
     if ref.startswith("refs/tags/v"):
         return ref[len("refs/tags/v"):]
-    return os.environ.get("PSEUDO_VERSION", "1.1")
+    return os.environ.get("PSEUDO_VERSION", "1.1.1")
 
 
 def baue_symbol(png, ziel_icns, arbeit):

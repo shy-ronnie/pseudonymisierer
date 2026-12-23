@@ -47,6 +47,33 @@ with tempfile.TemporaryDirectory() as t:
     pruefe("Zurücksetzen stellt Text her",
            [x.text for x in back.paragraphs] == [x.text for x in d.paragraphs], z.stdout[-200:])
 
+# 2b) Links in Word: Adresse darf weder im Linktext noch im Linkziel bleiben
+with tempfile.TemporaryDirectory() as t:
+    t = Path(t)
+    import zipfile
+    import docx
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    def link(absatz, text, ziel):
+        rid = absatz.part.relate_to(ziel, RT.HYPERLINK, is_external=True)
+        h = OxmlElement("w:hyperlink"); h.set(qn("r:id"), rid)
+        lauf = OxmlElement("w:r"); wt = OxmlElement("w:t"); wt.text = text
+        lauf.append(wt); h.append(lauf); absatz._p.append(h)
+
+    d = docx.Document()
+    p = d.add_paragraph("Frau Erika Muster hat geschrieben. Antworte ihr "); link(p, "hier", "mailto:erika.muster@example.org"); p.add_run(".")
+    p = d.add_paragraph("Mail: "); link(p, "erika.muster@example.org", "mailto:erika.muster@example.org")
+    d.save(t / "Links.docx")
+    subprocess.run([py, str(app / "pseudonymisieren.py"), "hin", str(t / "Links.docx"), "--namen=Erika Muster",
+                    f"--ausgabe={t/'out'}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    with zipfile.ZipFile(t / "out" / "Links_pseudonym.docx") as z:
+        roh = "".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist() if n.endswith((".xml", ".rels")))
+    pruefe("Links ohne Klartext", "erika" not in roh.lower())
+    texte = [x.text for x in docx.Document(str(t / "out" / "Links_pseudonym.docx")).paragraphs]
+    pruefe("Linktext nicht verdoppelt", bool(texte) and texte[0].count("hier.") == 1, str(texte))
+
 # 3) Oberfläche starten, Seite abrufen, beenden
 with tempfile.TemporaryDirectory() as t:
     env = dict(os.environ, PSEUDO_KEIN_BROWSER="1", PSEUDO_ERGEBNISSE=t, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
